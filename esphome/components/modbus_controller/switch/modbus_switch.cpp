@@ -18,33 +18,27 @@ void ModbusSwitch::dump_config() { LOG_SWITCH(TAG, "Modbus Controller Switch", t
 bool ModbusSwitch::assumed_state() { return this->assumed_state_; }
 
 void ModbusSwitch::parse_and_publish(std::span<const uint8_t> data) {
-  bool value = false;
-  // For coils/discrete inputs this is the bit index; for registers it is the byte offset.
-  const size_t offset = this->offset;
-  switch (this->register_type) {
-    case modbus::EntityType::DISCRETE_INPUT:
-    case modbus::EntityType::COIL:
-      value = modbus::helpers::bit_from_packed(offset, data);
-      break;
-    default:
-      value = modbus::helpers::get_data<uint16_t>(data.data(), offset) & this->bitmask;
-      break;
-  }
+  auto value = this->payload_to_bool_(data);
 
   // Is there a lambda registered
   // call it with the pre converted value and the raw data array
   if (this->publish_transform_func_) {
     // the lambda can parse the response itself
-    auto val = (*this->publish_transform_func_)(this, value, data);
+    auto val = (*this->publish_transform_func_)(this, value.value_or(false), data);
     if (val.has_value()) {
       ESP_LOGV(TAG, "Value overwritten by lambda");
       value = val.value();
     }
   }
 
-  ESP_LOGV(TAG, "Publish '%s': new value = %s type = %d address = %X offset = %zx", LOG_STR_ARG(this->get_log_name()),
-           ONOFF(value), (int) this->register_type, this->start_address, offset);
-  this->publish_state(value);
+  if (!value.has_value()) {
+    ESP_LOGW(TAG, "Response for '%s' too short (%zu bytes, offset %u); state not published",
+             LOG_STR_ARG(this->get_log_name()), data.size(), this->offset);
+    return;
+  }
+  ESP_LOGV(TAG, "Publish '%s': new value = %s type = %d address = %X offset = %x", LOG_STR_ARG(this->get_log_name()),
+           ONOFF(*value), (int) this->register_type, this->start_address, this->offset);
+  this->publish_state(*value);
 }
 
 void ModbusSwitch::write_state(bool state) {

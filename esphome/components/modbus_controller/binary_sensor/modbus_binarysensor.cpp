@@ -8,30 +8,23 @@ ESPHOME_LOG_TAG(TAG, "modbus_controller.binary_sensor");
 void ModbusBinarySensor::dump_config() { LOG_BINARY_SENSOR("", "Modbus Controller Binary Sensor", this); }
 
 void ModbusBinarySensor::parse_and_publish(std::span<const uint8_t> data) {
-  bool value;
-  // For coils/discrete inputs this is the bit index; for registers it is the byte offset.
-  const size_t offset = this->offset;
-
-  switch (this->register_type) {
-    case modbus::EntityType::DISCRETE_INPUT:
-    case modbus::EntityType::COIL:
-      value = modbus::helpers::bit_from_packed(offset, data);
-      break;
-    default:
-      value = modbus::helpers::get_data<uint16_t>(data.data(), offset) & this->bitmask;
-      break;
-  }
+  auto value = this->payload_to_bool_(data);
   // Is there a lambda registered
   // call it with the pre converted value and the raw data array
   if (this->transform_func_.has_value()) {
     // the lambda can parse the response itself
-    auto val = (*this->transform_func_)(this, value, data);
+    auto val = (*this->transform_func_)(this, value.value_or(false), data);
     if (val.has_value()) {
       ESP_LOGV(TAG, "Value overwritten by lambda");
       value = val.value();
     }
   }
-  this->publish_state(value);
+  if (!value.has_value()) {
+    ESP_LOGW(TAG, "Response for '%s' too short (%zu bytes, offset %u); state not published",
+             LOG_STR_ARG(this->get_log_name()), data.size(), this->offset);
+    return;
+  }
+  this->publish_state(*value);
 }
 
 }  // namespace esphome::modbus_controller
