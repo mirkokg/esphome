@@ -15,6 +15,9 @@ ESPHOME_LOG_TAG(TAG, "image_decoder.bmp");
 
 // BMP has no alpha. Every pixel is drawn opaque, or a transparent image would hide it
 static constexpr Color OPAQUE_BLACK(0, 0, 0, 0xFF);
+static constexpr size_t FILE_HEADER_SIZE = 14;
+// BITMAPINFOHEADER, the field layout read below; the V4 and V5 headers extend it
+static constexpr uint32_t MIN_DIB_HEADER_SIZE = 40;
 
 void BmpDecoder::reset() {
   ImageDecoder::reset();
@@ -82,6 +85,18 @@ int HOT BmpDecoder::decode(uint8_t *buffer, size_t size) {
      * 46-49: Number of colors in the color table
      */
 
+    // The headers and color table come before the pixel data, and the buffer holds everything before the
+    // pixel data, so keeping every read below that offset keeps it inside the buffer
+    if (this->data_offset_ < FILE_HEADER_SIZE + MIN_DIB_HEADER_SIZE) {
+      ESP_LOGE(TAG, "Pixel data offset inside the headers: %zu", this->data_offset_);
+      return DECODE_ERROR_UNSUPPORTED_FORMAT;
+    }
+    const uint32_t header_size = encode_uint32(buffer[17], buffer[16], buffer[15], buffer[14]);
+    if (header_size < MIN_DIB_HEADER_SIZE || header_size > this->data_offset_ - FILE_HEADER_SIZE) {
+      ESP_LOGE(TAG, "Invalid DIB header size: %" PRIu32, header_size);
+      return DECODE_ERROR_UNSUPPORTED_FORMAT;
+    }
+
     this->width_ = encode_uint32(buffer[21], buffer[20], buffer[19], buffer[18]);
     this->height_ = encode_uint32(buffer[25], buffer[24], buffer[23], buffer[22]);
     if (this->width_ <= 0 || this->height_ <= 0) {
@@ -106,8 +121,11 @@ int HOT BmpDecoder::decode(uint8_t *buffer, size_t size) {
           ESP_LOGE(TAG, "Too many color table entries: %" PRIu32, this->color_table_entries_);
           return DECODE_ERROR_UNSUPPORTED_FORMAT;
         }
-        size_t header_size = encode_uint32(buffer[17], buffer[16], buffer[15], buffer[14]);
-        size_t offset = 14 + header_size;
+        const size_t offset = FILE_HEADER_SIZE + header_size;
+        if (static_cast<size_t>(this->color_table_entries_) * 4 > this->data_offset_ - offset) {
+          ESP_LOGE(TAG, "Color table overlaps the pixel data");
+          return DECODE_ERROR_UNSUPPORTED_FORMAT;
+        }
 
         if (this->color_table_entries_ > this->color_table_capacity_) {
           this->color_table_ = std::make_unique<uint32_t[]>(this->color_table_entries_);
