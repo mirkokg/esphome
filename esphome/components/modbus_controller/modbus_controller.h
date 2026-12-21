@@ -8,6 +8,7 @@
 #include "esphome/core/automation.h"
 
 #include <list>
+#include <optional>
 #include <set>
 #include <span>
 #include <utility>
@@ -145,6 +146,20 @@ class SensorItem {
   uint16_t range_start_address{0};
   SmallInlineBuffer<8> custom_pdu{};
   RangeReuse reuse_previous_range{RangeReuse::AUTO};
+
+ protected:
+  /// On/off value of a binary sensor or switch: the bit at `offset` for coils and discrete inputs, else the
+  /// 16-bit register at byte `offset` masked with `bitmask`. Empty when `data` is too short to hold it.
+  std::optional<bool> payload_to_bool_(std::span<const uint8_t> data) const {
+    if (this->addresses_bits()) {
+      if (this->offset / 8u >= data.size())
+        return std::nullopt;
+      return modbus::helpers::bit_from_packed(this->offset, data);
+    }
+    if (data.size() < this->offset + sizeof(uint16_t))
+      return std::nullopt;
+    return (modbus::helpers::get_data<uint16_t>(data.data(), this->offset) & this->bitmask) != 0;
+  }
 };
 
 // ModbusController::create_polling_commands_ tries to optimize register range

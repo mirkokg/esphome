@@ -336,11 +336,12 @@ template<typename T> T get_data(const std::vector<uint8_t> &data, size_t buffer_
  * coil 9 is bit 2 of the second response byte
  * @param bit index of the bit to extract
  * @param data modbus response buffer (uint8_t)
- * @return value of the requested bit
+ * @return value of the requested bit; false when the bit lies outside `data`
  */
 inline bool bit_from_packed(int bit, std::span<const uint8_t> data) {
-  auto data_byte = bit / 8;
-  return (data[data_byte] & (1 << (bit % 8))) > 0;
+  if (bit < 0 || static_cast<size_t>(bit) / 8 >= data.size())
+    return false;
+  return (data[bit / 8] & (1 << (bit % 8))) > 0;
 }
 
 // Remove before 2027.2.0
