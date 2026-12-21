@@ -12,7 +12,6 @@
 #endif
 
 #include <queue>
-#include <set>
 #include <vector>
 
 namespace esphome::uponor_smatrix {
@@ -55,6 +54,9 @@ static const uint8_t UPONOR_ID_REQUEST = 0xFF;
 /// Indicating an invalid/missing value
 static const uint16_t UPONOR_INVALID_VALUE = 0x7FFF;
 
+/// Unknown device addresses remembered for logging; any address can appear on the bus, so the list is fixed
+static constexpr size_t UPONOR_MAX_UNKNOWN_DEVICES = 16;
+
 struct UponorSmatrixData {
   uint8_t id;
   uint16_t value;
@@ -84,7 +86,7 @@ class UponorSmatrixComponent final : public uart::UARTDevice, public Component {
   bool parse_byte_(uint8_t byte);
 
   std::vector<UponorSmatrixDevice *> devices_;
-  std::set<uint32_t> unknown_devices_;
+  StaticVector<uint32_t, UPONOR_MAX_UNKNOWN_DEVICES> unknown_devices_;
 
   std::vector<uint8_t> rx_buffer_;
   std::queue<std::vector<uint8_t>> tx_queue_;
