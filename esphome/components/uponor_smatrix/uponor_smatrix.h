@@ -11,6 +11,7 @@
 #include "esphome/core/time.h"
 #endif
 
+#include <array>
 #include <queue>
 #include <set>
 #include <vector>
@@ -55,6 +56,12 @@ static const uint8_t UPONOR_ID_REQUEST = 0xFF;
 /// Indicating an invalid/missing value
 static const uint16_t UPONOR_INVALID_VALUE = 0x7FFF;
 
+/// Largest number of data records accepted in one packet
+static constexpr size_t UPONOR_MAX_DATA_RECORDS = 32;
+/// Address (4 bytes), data records (3 bytes each) and checksum (2 bytes)
+static constexpr size_t UPONOR_MAX_PACKET_LEN = 4 + 3 * UPONOR_MAX_DATA_RECORDS + 2;
+static_assert(UPONOR_MAX_PACKET_LEN <= UINT8_MAX, "rx_len_ must hold UPONOR_MAX_PACKET_LEN");
+
 struct UponorSmatrixData {
   uint8_t id;
   uint16_t value;
@@ -86,7 +93,6 @@ class UponorSmatrixComponent final : public uart::UARTDevice, public Component {
   std::vector<UponorSmatrixDevice *> devices_;
   std::set<uint32_t> unknown_devices_;
 
-  std::vector<uint8_t> rx_buffer_;
   std::queue<std::vector<uint8_t>> tx_queue_;
   uint32_t last_rx_{0};
   uint32_t last_tx_{0};
@@ -97,6 +103,10 @@ class UponorSmatrixComponent final : public uart::UARTDevice, public Component {
   bool send_time_requested_;
   bool do_send_time_();
 #endif
+
+ private:
+  std::array<uint8_t, UPONOR_MAX_PACKET_LEN> rx_buffer_{};
+  uint8_t rx_len_{0};  // Always below UPONOR_MAX_PACKET_LEN between calls to parse_byte_()
 };
 
 class UponorSmatrixDevice : public Parented<UponorSmatrixComponent> {
