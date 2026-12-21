@@ -8,6 +8,7 @@ from typing import Any
 import jinja2 as jinja
 from jinja2.nativetypes import NativeCodeGenerator, NativeTemplate
 from jinja2.runtime import missing as Missing
+from jinja2.sandbox import SandboxedEnvironment
 
 # Re-exported for backward compatibility — consumers import has_jinja from here
 from esphome.expression import has_jinja  # noqa: F401  # pylint: disable=unused-import
@@ -126,8 +127,12 @@ def _concat_nodes_override(values: Iterator[Any]) -> Any:
     return raw
 
 
-class Jinja(jinja.Environment):
-    """Jinja environment configured for ESPHome substitution expressions."""
+class Jinja(SandboxedEnvironment):
+    """Jinja environment configured for ESPHome substitution expressions.
+
+    Expressions can come from remote packages, so they are rendered in a
+    sandbox that blocks underscore attributes and unsafe calls.
+    """
 
     # jinja environment customization overrides
     code_generator_class = NativeCodeGenerator
@@ -149,7 +154,9 @@ class Jinja(jinja.Environment):
         self.add_extension("jinja2.ext.do")
         self.context_trace = {}
 
-        self.globals = {**self.globals, **SAFE_GLOBALS}
+        # Jinja's default globals (cycler, joiner, namespace, lipsum, ...) are
+        # left out: only the allowlist is reachable from an expression.
+        self.globals = dict(SAFE_GLOBALS)
 
     def expand(self, content_str: str, context_vars: Mapping[str, Any]) -> Any:
         """
