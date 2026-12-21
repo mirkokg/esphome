@@ -44,9 +44,9 @@ void UponorSmatrixComponent::loop() {
   const uint32_t now = App.get_loop_component_start_time();
 
   // Discard stale data
-  if (!this->rx_buffer_.empty() && (now - this->last_rx_ > 50)) {
-    ESP_LOGD(TAG, "Discarding %d bytes of unparsed data", this->rx_buffer_.size());
-    this->rx_buffer_.clear();
+  if (this->rx_len_ != 0 && (now - this->last_rx_ > 50)) {
+    ESP_LOGD(TAG, "Discarding %u bytes of unparsed data", this->rx_len_);
+    this->rx_len_ = 0;
   }
 
   // Read incoming data
@@ -56,12 +56,12 @@ void UponorSmatrixComponent::loop() {
     this->last_rx_ = now;
 
     if (this->parse_byte_(byte)) {
-      this->rx_buffer_.clear();
+      this->rx_len_ = 0;
     }
   });
 
   // Send packets during bus silence
-  if (this->rx_buffer_.empty() && (now - this->last_rx_ > 50) && (now - this->last_rx_ < 100) &&
+  if (this->rx_len_ == 0 && (now - this->last_rx_ > 50) && (now - this->last_rx_ < 100) &&
       (now - this->last_tx_ > 200)) {
 #ifdef USE_TIME
     // Only build time packet when bus is silent and queue is empty to make sure we can send it right away
@@ -82,9 +82,9 @@ void UponorSmatrixComponent::loop() {
 }
 
 bool UponorSmatrixComponent::parse_byte_(uint8_t byte) {
-  this->rx_buffer_.push_back(byte);
+  this->rx_buffer_[this->rx_len_++] = byte;
   const uint8_t *packet = this->rx_buffer_.data();
-  size_t packet_len = this->rx_buffer_.size();
+  size_t packet_len = this->rx_len_;
 
   if (packet_len < 7) {
     // Minimum packet size is 7 bytes, wait for more
@@ -96,6 +96,10 @@ bool UponorSmatrixComponent::parse_byte_(uint8_t byte) {
 
   uint16_t computed_crc = crc16(packet, packet_len - 2);
   if (crc != computed_crc) {
+    if (packet_len >= UPONOR_MAX_PACKET_LEN) {
+      ESP_LOGD(TAG, "Discarding %u bytes without a valid packet", static_cast<unsigned>(packet_len));
+      return true;
+    }
     // CRC did not match, more data might be coming
     return false;
   }
@@ -116,7 +120,7 @@ bool UponorSmatrixComponent::parse_byte_(uint8_t byte) {
   }
 
   // Decode packet payload data for easy access
-  UponorSmatrixData data[data_len];
+  UponorSmatrixData data[UPONOR_MAX_DATA_RECORDS];
   for (size_t i = 0; i < data_len; i++) {
     data[i].id = packet[(i * 3) + 4];
     data[i].value = encode_uint16(packet[(i * 3) + 5], packet[(i * 3) + 6]);
