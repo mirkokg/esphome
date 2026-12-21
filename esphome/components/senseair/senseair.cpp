@@ -9,6 +9,8 @@ namespace esphome::senseair {
 ESPHOME_LOG_TAG(TAG, "senseair");
 static const uint8_t SENSEAIR_REQUEST_LENGTH = 8;
 static const uint8_t SENSEAIR_PPM_STATUS_RESPONSE_LENGTH = 13;
+// Data bytes in the reply to SENSEAIR_COMMAND_GET_PPM_STATUS: four input registers
+static constexpr uint8_t SENSEAIR_PPM_STATUS_DATA_LENGTH = 8;
 static const uint8_t SENSEAIR_ABC_PERIOD_RESPONSE_LENGTH = 7;
 static const uint8_t SENSEAIR_CAL_RESULT_RESPONSE_LENGTH = 7;
 static const uint8_t SENSEAIR_COMMAND_GET_PPM_STATUS[] = {0xFE, 0x04, 0x00, 0x00, 0x00, 0x04, 0xE5, 0xC6};
@@ -43,9 +45,14 @@ void SenseAirComponent::update() {
     return;
   }
 
-  const uint8_t length = response[2];
+  if (response[2] != SENSEAIR_PPM_STATUS_DATA_LENGTH) {
+    ESP_LOGW(TAG, "Unexpected SenseAir data length: %u", response[2]);
+    this->status_set_warning();
+    return;
+  }
+
   const uint16_t status = encode_uint16(response[3], response[4]);
-  const uint16_t ppm = encode_uint16(response[length + 1], response[length + 2]);
+  const uint16_t ppm = encode_uint16(response[9], response[10]);
 
   ESP_LOGD(TAG, "SenseAir Received CO₂=%uppm Status=0x%02X", ppm, status);
   if (ppm == 0 && (status & SenseAirStatus::OUT_OF_RANGE_ERROR) != 0) {
