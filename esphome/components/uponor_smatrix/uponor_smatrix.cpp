@@ -3,6 +3,7 @@
 #include "esphome/core/helpers.h"
 #include "esphome/core/log.h"
 
+#include <algorithm>
 #include <cinttypes>
 
 namespace esphome::uponor_smatrix {
@@ -154,9 +155,15 @@ bool UponorSmatrixComponent::parse_byte_(uint8_t byte) {
   }
 
   // Log unknown device addresses
-  if (!found && !this->unknown_devices_.contains(device_address)) {
+  if (!found && this->unknown_devices_.size() < this->unknown_devices_.capacity() &&
+      std::find(this->unknown_devices_.begin(), this->unknown_devices_.end(), device_address) ==
+          this->unknown_devices_.end()) {
     ESP_LOGI(TAG, "Received packet for unknown device address 0x%08" PRIX32 " ", device_address);
-    this->unknown_devices_.insert(device_address);
+    this->unknown_devices_.push_back(device_address);
+    if (this->unknown_devices_.size() == this->unknown_devices_.capacity()) {
+      ESP_LOGW(TAG, "Detected %u unknown device addresses, ignoring further ones",
+               static_cast<unsigned>(this->unknown_devices_.capacity()));
+    }
   }
 
   // Return true to reset buffer
