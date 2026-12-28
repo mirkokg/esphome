@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <functional>
 #include <initializer_list>
 #include <memory>
@@ -11,6 +12,11 @@
 #include <string>
 #include <utility>
 #include <vector>
+
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
 
 #include "esphome/components/api/api_connection.h"
 #include "esphome/components/api/api_pb2.h"
@@ -209,6 +215,18 @@ class VoiceAssistantTestAudioSource {
 #ifndef USE_MEDIA_PLAYER
 #define USE_MEDIA_PLAYER
 #endif
+#ifndef USE_SPEAKER
+#define USE_SPEAKER
+#endif
+// The UDP socket follows USE_NETWORK_IPV4, while set_sockaddr_any() follows USE_NETWORK_IPV6, so an IPv6 build
+// uses one IPv6 socket for both.
+#if USE_NETWORK_IPV6
+#undef USE_NETWORK_IPV4
+#define USE_NETWORK_IPV4 false
+#ifndef LWIP_IPV6
+#define LWIP_IPV6 1
+#endif
+#endif
 #define APIConnection VoiceAssistantTestConnection
 #define MicrophoneSource VoiceAssistantTestMicrophoneSource
 #define RingBuffer VoiceAssistantTestRingBuffer
@@ -248,11 +266,32 @@ class FakeMediaPlayer : public media_player::MediaPlayer {
   int stops{0};
 };
 
+/// A speaker that records the audio it is given.
+class RecordingSpeaker : public speaker::Speaker {
+ public:
+  size_t play(const uint8_t *data, size_t length) override {
+    this->played.insert(this->played.end(), data, data + length);
+    return length;
+  }
+  void start() override { this->state_ = speaker::State::STATE_RUNNING; }
+  void stop() override { this->state_ = speaker::State::STATE_STOPPED; }
+  bool has_buffered_data() const override { return false; }
+  bool played_byte(uint8_t value) const {
+    return std::find(this->played.begin(), this->played.end(), value) != this->played.end();
+  }
+
+  std::vector<uint8_t> played;
+};
+
 class VoiceAssistantStateMachine : public ::testing::Test {
  protected:
   void SetUp() override {
     this->va_.set_microphone_source(&this->mic_);
-    this->va_.set_media_player(&this->player_);
+    if (this->with_speaker_) {
+      this->va_.set_speaker(&this->speaker_);
+    } else {
+      this->va_.set_media_player(&this->player_);
+    }
     this->va_.set_use_wake_word(true);
     this->va_.set_noise_suppression_level(0);
     this->va_.set_auto_gain(0);
@@ -392,6 +431,8 @@ class VoiceAssistantStateMachine : public ::testing::Test {
   api::VoiceAssistantTestConnection connection_;
   microphone::VoiceAssistantTestMicrophoneSource mic_;
   FakeMediaPlayer player_;
+  RecordingSpeaker speaker_;
+  bool with_speaker_{false};
   VoiceAssistant va_;
   std::vector<TriggerEvent> events_;
   std::vector<TriggerEvent> text_events_;
@@ -883,6 +924,164 @@ TEST_F(VoiceAssistantStateMachine, RepeatedSubscriptionKeepsTheRun) {
   EXPECT_TRUE(this->va_.is_running());
   EXPECT_TRUE(this->streams_microphone());
   EXPECT_EQ(this->va_.get_api_connection(), &this->connection_);
+}
+
+/// A pipeline that plays its response on the speaker, with the audio sent over UDP as older Home Assistant
+/// versions do when they give a port in the start response.
+class UdpSpeakerPipeline : public VoiceAssistantStateMachine {
+ public:
+  UdpSpeakerPipeline() { this->with_speaker_ = true; }
+
+ protected:
+  static constexpr uint16_t SPEAKER_PORT = 6055;
+#if USE_NETWORK_IPV6
+  static constexpr int CLIENT_FAMILY = AF_INET6;
+  static constexpr const char *CLIENT_IP = "::1";
+#else
+  static constexpr int CLIENT_FAMILY = AF_INET;
+  static constexpr const char *CLIENT_IP = "127.0.0.1";
+#endif
+
+  void TearDown() override {
+    for (int fd : this->fds_)
+      ::close(fd);
+    VoiceAssistantStateMachine::TearDown();
+  }
+
+  /// Binds a UDP socket to `ip` on a free port and stores its address in `bound`.
+  int open_socket(int family, const char *ip, sockaddr_storage *bound) {
+    const int fd = ::socket(family, SOCK_DGRAM, 0);
+    EXPECT_GE(fd, 0);
+    if (fd < 0)
+      return fd;
+    this->fds_.push_back(fd);
+    sockaddr_storage local{};
+    socklen_t len;
+    if (family == AF_INET6) {
+      auto *addr = reinterpret_cast<sockaddr_in6 *>(&local);
+      addr->sin6_family = AF_INET6;
+      EXPECT_EQ(::inet_pton(AF_INET6, ip, &addr->sin6_addr), 1);
+      len = sizeof(sockaddr_in6);
+    } else {
+      auto *addr = reinterpret_cast<sockaddr_in *>(&local);
+      addr->sin_family = AF_INET;
+      EXPECT_EQ(::inet_pton(AF_INET, ip, &addr->sin_addr), 1);
+      len = sizeof(sockaddr_in);
+    }
+    EXPECT_EQ(::bind(fd, reinterpret_cast<sockaddr *>(&local), len), 0);
+    *bound = {};
+    EXPECT_EQ(::getsockname(fd, reinterpret_cast<sockaddr *>(bound), &len), 0);
+    return fd;
+  }
+  static uint16_t port_of(const sockaddr_storage &address) {
+    return ntohs(address.ss_family == AF_INET6 ? reinterpret_cast<const sockaddr_in6 *>(&address)->sin6_port
+                                               : reinterpret_cast<const sockaddr_in *>(&address)->sin_port);
+  }
+
+  /// Home Assistant accepts the pipeline with a UDP port, and the microphone audio opens the UDP socket.
+  void start_udp_pipeline() {
+    this->va_.request_start(false, true);
+    this->run_loop();
+    this->client_fd_ = this->open_socket(CLIENT_FAMILY, CLIENT_IP, &this->client_);
+    this->va_.start_streaming(&this->client_, port_of(this->client_));
+    this->mic_.capture(std::vector<uint8_t>(128, 0x11));
+    this->run_loop();
+  }
+  void respond_on_speaker() {
+    this->hear_command();
+    this->event(VoiceAssistantEvent::VOICE_ASSISTANT_TTS_START, {{"text", "Done"}});
+    this->event(VoiceAssistantEvent::VOICE_ASSISTANT_TTS_END, {{"url", "http://tts/response"}});
+    ASSERT_TRUE(this->speaker_.is_running());
+  }
+
+  /// Sends enough response audio from `fd` to the speaker port for playback to start, then runs the loop.
+  void send_response_audio(int fd, int family, uint8_t value) {
+    sockaddr_storage to{};
+    socklen_t len;
+    if (family == AF_INET6) {
+      auto *addr = reinterpret_cast<sockaddr_in6 *>(&to);
+      addr->sin6_family = AF_INET6;
+      addr->sin6_addr = in6addr_loopback;
+      addr->sin6_port = htons(SPEAKER_PORT);
+      len = sizeof(sockaddr_in6);
+    } else {
+      auto *addr = reinterpret_cast<sockaddr_in *>(&to);
+      addr->sin_family = AF_INET;
+      addr->sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+      addr->sin_port = htons(SPEAKER_PORT);
+      len = sizeof(sockaddr_in);
+    }
+    const std::vector<uint8_t> chunk(RECEIVE_SIZE, value);
+    for (int i = 0; i < 8; i++)
+      ASSERT_EQ(::sendto(fd, chunk.data(), chunk.size(), 0, reinterpret_cast<sockaddr *>(&to), len),
+                static_cast<ssize_t>(chunk.size()));
+    for (int i = 0; i < 12; i++)
+      this->va_.call();
+  }
+
+  /// Whether the speaker port is still bound by this process.
+  static bool speaker_port_in_use() {
+    const int fd = ::socket(AF_INET, SOCK_DGRAM, 0);
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_ANY);
+    addr.sin_port = htons(SPEAKER_PORT);
+    const bool in_use = ::bind(fd, reinterpret_cast<sockaddr *>(&addr), sizeof(addr)) != 0;
+    ::close(fd);
+    return in_use;
+  }
+
+  sockaddr_storage client_{};
+  int client_fd_{-1};
+  std::vector<int> fds_;
+};
+
+TEST_F(UdpSpeakerPipeline, SpeakerPlaysUdpAudioFromThePipelineClient) {
+  this->start_udp_pipeline();
+  this->respond_on_speaker();
+
+  this->send_response_audio(this->client_fd_, CLIENT_FAMILY, 0x5A);
+  EXPECT_TRUE(this->speaker_.played_byte(0x5A));
+}
+
+TEST_F(UdpSpeakerPipeline, SpeakerIgnoresUdpAudioFromAnotherHost) {
+  this->start_udp_pipeline();
+  this->respond_on_speaker();
+
+  sockaddr_storage other{};
+  const int other_fd = this->open_socket(AF_INET, "127.0.0.2", &other);
+  this->send_response_audio(other_fd, AF_INET, 0xA5);
+  EXPECT_FALSE(this->speaker_.played_byte(0xA5));
+}
+
+TEST_F(UdpSpeakerPipeline, SpeakerIgnoresUdpAudioFromAnotherPortOfTheClient) {
+  this->start_udp_pipeline();
+  this->respond_on_speaker();
+
+  sockaddr_storage other{};
+  const int other_fd = this->open_socket(CLIENT_FAMILY, CLIENT_IP, &other);
+  this->send_response_audio(other_fd, CLIENT_FAMILY, 0xA5);
+  EXPECT_FALSE(this->speaker_.played_byte(0xA5));
+}
+
+TEST_F(UdpSpeakerPipeline, ApiAudioSpeakerIgnoresUdpAudio) {
+  this->start_pipeline();
+  this->respond_on_speaker();
+
+  sockaddr_storage other{};
+  const int other_fd = this->open_socket(AF_INET, "127.0.0.2", &other);
+  this->send_response_audio(other_fd, AF_INET, 0xA5);
+  EXPECT_FALSE(this->speaker_.played_byte(0xA5));
+}
+
+TEST_F(UdpSpeakerPipeline, UdpSocketClosesWhenThePipelineEnds) {
+  this->start_udp_pipeline();
+  ASSERT_TRUE(this->speaker_port_in_use());
+
+  this->va_.request_stop();
+  this->run_loop();
+  ASSERT_FALSE(this->va_.is_running());
+  EXPECT_FALSE(this->speaker_port_in_use());
 }
 
 }  // namespace esphome::voice_assistant::testing

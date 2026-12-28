@@ -126,6 +126,37 @@ void VoiceAssistant::setup() {
 
 float VoiceAssistant::get_setup_priority() const { return setup_priority::AFTER_CONNECTION; }
 
+// The UDP socket is not authenticated, so speaker audio is only taken from the address and port that the
+// pipeline client gave for the microphone audio.
+static bool is_same_endpoint(const struct sockaddr_storage &expected, const struct sockaddr_storage &from) {
+  if (from.ss_family != expected.ss_family) {
+    return false;
+  }
+  switch (expected.ss_family) {
+#if USE_NETWORK_IPV4
+    case AF_INET: {
+      const auto *a = reinterpret_cast<const struct sockaddr_in *>(&expected);
+      const auto *b = reinterpret_cast<const struct sockaddr_in *>(&from);
+      return (a->sin_port == b->sin_port) && (a->sin_addr.s_addr == b->sin_addr.s_addr);
+    }
+#endif
+#if LWIP_IPV6
+    case AF_INET6: {
+      const auto *a = reinterpret_cast<const struct sockaddr_in6 *>(&expected);
+      const auto *b = reinterpret_cast<const struct sockaddr_in6 *>(&from);
+      return (a->sin6_port == b->sin6_port) && (memcmp(&a->sin6_addr, &b->sin6_addr, sizeof(a->sin6_addr)) == 0);
+    }
+#endif
+    default:
+      return false;
+  }
+}
+
+void VoiceAssistant::close_udp_socket_() {
+  this->socket_.reset();
+  this->udp_socket_running_ = false;
+}
+
 bool VoiceAssistant::start_udp_socket_() {
 #if USE_NETWORK_IPV4
   this->socket_ = socket::socket(AF_INET, SOCK_DGRAM, IPPROTO_IP);
@@ -633,8 +664,17 @@ void VoiceAssistant::loop() {
       if (this->speaker_ != nullptr) {
         ssize_t received_len = 0;
         if (this->audio_mode_ == AUDIO_MODE_UDP) {
-          if (this->speaker_buffer_index_ + RECEIVE_SIZE < SPEAKER_BUFFER_SIZE) {
-            received_len = this->socket_->read(this->speaker_buffer_ + this->speaker_buffer_index_, RECEIVE_SIZE);
+          if (this->socket_ == nullptr) {
+            received_len = -1;
+          } else if (this->speaker_buffer_index_ + RECEIVE_SIZE < SPEAKER_BUFFER_SIZE) {
+            struct sockaddr_storage from{};
+            socklen_t from_len = sizeof(from);
+            received_len = this->socket_->recvfrom(this->speaker_buffer_ + this->speaker_buffer_index_, RECEIVE_SIZE,
+                                                   (struct sockaddr *) &from, &from_len);
+            if (received_len > 0 && !is_same_endpoint(this->dest_addr_, from)) {
+              ESP_LOGV(TAG, "Dropped %zd bytes of UDP audio from another address", received_len);
+              received_len = 0;
+            }
             if (received_len > 0) {
               this->speaker_buffer_index_ += received_len;
               this->speaker_buffer_size_ += received_len;
@@ -835,6 +875,9 @@ void VoiceAssistant::set_state_(State state) {
     this->end_wake_word_audio_stream_();
   }
 #endif
+  if (state == State::IDLE) {
+    this->close_udp_socket_();
+  }
   // Fire on_end now, or once RUN_END or its timeout arrives if Home Assistant's run is still open
   if (state == State::IDLE && this->end_pending_) {
     if (this->run_active_) {

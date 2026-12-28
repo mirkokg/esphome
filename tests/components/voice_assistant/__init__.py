@@ -4,4 +4,4 @@ from tests.testing_helpers import ComponentManifestOverride
 
 
 def override_manifest(manifest: ComponentManifestOverride) -> None:
-    manifest.dependencies = [*manifest.dependencies, "media_player"]
+    manifest.dependencies = [*manifest.dependencies, "media_player", "speaker"]
