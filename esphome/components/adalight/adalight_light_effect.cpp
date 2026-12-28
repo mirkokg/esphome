@@ -1,4 +1,5 @@
 #include "adalight_light_effect.h"
+#include "esphome/core/helpers.h"
 #include "esphome/core/log.h"
 
 namespace esphome::adalight {
@@ -37,6 +38,7 @@ void AdalightLightEffect::reset_frame_(light::AddressableLight &it) {
 
   frame_.clear();
   frame_.reserve(buffer_capacity);
+  this->discard_remaining_ = 0;
 }
 
 void AdalightLightEffect::blank_all_leds_(light::AddressableLight &it) {
@@ -75,8 +77,19 @@ void AdalightLightEffect::apply(light::AddressableLight &it, const Color &curren
 
   this->read_available(
       [this, &it, now](uint8_t data) {
-        this->frame_.push_back(data);
         this->last_byte_ = now;
+
+        // Payload for LEDs past the end of the strip is counted, not stored.
+        if (this->discard_remaining_ > 0) {
+          if (--this->discard_remaining_ == 0) {
+            ESP_LOGV(TAG, "Frame: Consumed (size=%zu).", this->frame_.size());
+            this->show_frame_(it);
+            reset_frame_(it);
+          }
+          return;
+        }
+
+        this->frame_.push_back(data);
 
         switch (this->parse_frame_(it)) {
           case INVALID:
@@ -117,15 +130,24 @@ AdalightLightEffect::Frame AdalightLightEffect::parse_frame_(light::AddressableL
   if (checksum != frame_[5])
     return INVALID;
 
-  // Check if we received the full frame
-  uint16_t led_count = (frame_[3] << 8) + frame_[4] + 1;
-  auto buffer_size = get_frame_size_(led_count);
-  if (frame_.size() < buffer_size)
+  // Only the LEDs the strip has are stored; the payload for the rest is discarded as it arrives.
+  const int led_count = encode_uint16(frame_[3], frame_[4]) + 1;
+  const int accepted_led_count = std::min<int>(led_count, it.size());
+  if (frame_.size() < get_frame_size_(accepted_led_count))
     return PARTIAL;
 
-  // Apply lights
-  auto accepted_led_count = std::min<int>(led_count, it.size());
-  uint8_t *led_data = &frame_[6];
+  if (led_count > accepted_led_count) {
+    this->discard_remaining_ = (led_count - accepted_led_count) * 3;
+    return PARTIAL;
+  }
+
+  this->show_frame_(it);
+  return CONSUMED;
+}
+
+void AdalightLightEffect::show_frame_(light::AddressableLight &it) {
+  const int accepted_led_count = (frame_.size() - get_frame_size_(0)) / 3;
+  const uint8_t *led_data = frame_.data() + get_frame_size_(0);
 
   for (int led = 0; led < accepted_led_count; led++, led_data += 3) {
     auto white = std::min({led_data[0], led_data[1], led_data[2]});
@@ -134,7 +156,6 @@ AdalightLightEffect::Frame AdalightLightEffect::parse_frame_(light::AddressableL
   }
 
   it.schedule_show();
-  return CONSUMED;
 }
 
 }  // namespace esphome::adalight
