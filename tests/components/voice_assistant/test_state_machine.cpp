@@ -224,7 +224,7 @@ class VoiceAssistantTestAudioSource {
 #undef USE_NETWORK_IPV4
 #define USE_NETWORK_IPV4 false
 #ifndef LWIP_IPV6
-#define LWIP_IPV6 1
+#define LWIP_IPV6 true
 #endif
 #endif
 #define APIConnection VoiceAssistantTestConnection
