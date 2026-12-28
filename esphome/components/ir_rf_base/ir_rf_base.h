@@ -121,7 +121,9 @@ class IrRfEntity : public Component, public EntityBase, public remote_base::Remo
  protected:
   template<typename, typename> friend class IrRfCall;
 
-  /// Hands the call's timings to the transmitter; the default transmit path of both entity types
+  /// Hands the call's timings to the transmitter; the default transmit path of both entity types.
+  /// Refuses a mark or space over 500 ms, more than 100 repeats, over 5 s of air time, or a request
+  /// the shared air time credit cannot cover
   bool transmit_raw_(const IrRfCallData &call, uint32_t carrier_frequency_hz);
 #if defined(USE_API) && defined(USE_IR_RF)
   // One reply slot: a pacing client has at most one transmit outstanding, and a second request
@@ -229,7 +231,7 @@ template<typename Call, typename Entity> class IrRfCall : public IrRfCallData {
     return this->self_();
   }
 
-  /// Set the number of times to repeat transmission (1 = transmit once, 2 = transmit twice, etc.)
+  /// Set the number of times to repeat transmission (1 = transmit once, 2 = transmit twice, etc., at most 100)
   Call &set_repeat_count(uint32_t count) {
     this->repeat_count_ = count;
     return this->self_();
