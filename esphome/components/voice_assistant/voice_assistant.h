@@ -372,6 +372,7 @@ class VoiceAssistant final : public Component {
   /// Stop a playing or queued response and tell Home Assistant when the TTS stream is still open
   void cancel_response_();
   bool start_udp_socket_();
+  void close_udp_socket_();
   void signal_stop_();
   void start_playback_timeout_(uint32_t timeout_ms);
 #ifdef USE_MEDIA_PLAYER
@@ -386,7 +387,7 @@ class VoiceAssistant final : public Component {
   void handle_channel_stall_(size_t available, size_t available2);
 
   std::unique_ptr<socket::Socket> socket_ = nullptr;
-  struct sockaddr_storage dest_addr_;
+  struct sockaddr_storage dest_addr_{};
 
 #ifdef USE_VOICE_ASSISTANT_EVENT_CALLBACK
   CallbackManager<void(VoiceAssistantEvent)> event_callback_;
